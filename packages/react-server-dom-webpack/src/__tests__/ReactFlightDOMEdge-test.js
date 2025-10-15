@@ -15,6 +15,8 @@ global.ReadableStream =
   require('web-streams-polyfill/ponyfill/es6').ReadableStream;
 global.WritableStream =
   require('web-streams-polyfill/ponyfill/es6').WritableStream;
+global.TransformStream =
+  require('web-streams-polyfill/ponyfill/es6').TransformStream;
 global.TextEncoder = require('util').TextEncoder;
 global.TextDecoder = require('util').TextDecoder;
 global.Blob = require('buffer').Blob;
@@ -794,6 +796,73 @@ describe('ReactFlightDOMEdge', () => {
       },
     });
     expect(result).toEqual(buffers);
+  });
+
+  it('handles detached ArrayBuffer during streaming of typed-array views', async () => {
+    const VIEW_SIZE = 2048;
+    const length = VIEW_SIZE + 50;
+    const underlying = new ArrayBuffer(length + 20);
+    const source = new Uint8Array(underlying, 10, length);
+    for (let i = 0; i < source.length; i++) source[i] = i % 251;
+
+    // Create a copy of the source data to compare against later, because the
+    // underlying buffer will be detached by the time we read the result.
+    const expected = source.slice();
+
+    const {MessageChannel} = require('worker_threads');
+
+    // Detaches an ArrayBuffer by transferring it via MessageChannel
+    function detachBuffer(arrayBuffer) {
+      const {port1, port2} = new MessageChannel();
+      port2.postMessage(arrayBuffer, [arrayBuffer]);
+      port1.close();
+      port2.close();
+    }
+
+    // Transform stream that detaches the original buffer on first binary chunk,
+    // simulating a scenario where the backing store becomes unavailable
+    // mid-stream.
+    let detached = false;
+    const detachingTransformStream = new TransformStream({
+      transform(chunk, controller) {
+        try {
+          if (typeof chunk !== 'string') {
+            if (!detached) {
+              detached = true;
+              detachBuffer(underlying);
+            }
+            // Re-wrap the chunk (common downstream pattern) - will throw if
+            // detached.
+            controller.enqueue(
+              new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+            );
+          } else {
+            controller.enqueue(chunk);
+          }
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+    });
+
+    const stream = await serverAct(() =>
+      passThrough(
+        ReactServerDOMServer.renderToReadableStream(source).pipeThrough(
+          detachingTransformStream,
+        ),
+      ),
+    );
+
+    const promise = ReactServerDOMClient.createFromReadableStream(stream, {
+      serverConsumerManifest: {
+        moduleMap: {},
+        moduleLoading: webpackModuleLoading,
+      },
+    });
+
+    const result = await promise;
+
+    expect(expected).toEqual(result);
   });
 
   it('should be able to serialize a blob', async () => {

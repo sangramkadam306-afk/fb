@@ -213,7 +213,17 @@ export function typedArrayToBinaryChunk(
   content: $ArrayBufferView,
 ): BinaryChunk {
   // Convert any non-Uint8Array array to Uint8Array. We could avoid this for Uint8Arrays.
-  return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+  const buffer = new Uint8Array(
+    content.buffer,
+    content.byteOffset,
+    content.byteLength,
+  );
+  // We clone large chunks so that we can transfer them when we write them.
+  // Others get copied into the target buffer. This also avoids downstream
+  // issues where a shared backing ArrayBuffer might be retained, mutated, or
+  // detached by streams/compression/structured-clone, which can corrupt output
+  // or trigger “detached ArrayBuffer” errors.
+  return content.byteLength > VIEW_SIZE ? buffer.slice() : buffer;
 }
 
 export function byteLengthOfChunk(chunk: Chunk | PrecomputedChunk): number {
